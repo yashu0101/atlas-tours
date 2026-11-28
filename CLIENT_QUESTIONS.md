@@ -18,7 +18,7 @@ The email notifications (G-02 / N-10) and multiple admin logins (N-8) are built.
 
 | # | Question | Current provisional choice |
 |---|---|---|
-| C-09 | Which email is correct for the website: **info@atlastours.in** or **atlastourandtravels01@gmail.com**? | ✅ **Answered (2026-11-28):** `atlastourandtravels01@gmail.com` everywhere, from `SITE_CONFIG` in `src/lib/config.ts` — atlastours.in is not the client's domain and atlastravelvns.com has no mailbox yet |
+| C-09 | ~~Which email is correct for the website?~~ | ✅ **Answered 2026-11-28:** `atlastoursvns@gmail.com`, used everywhere from `SITE_CONFIG` in `src/lib/config.ts` |
 | C-09 | Is **+91 6388360881** the right phone *and* WhatsApp number? | Kept as is |
 | Q-9 | What are your real **Facebook, Instagram, YouTube and X (Twitter)** pages? The footer icons currently link to `…/atlastours`, which were guessed and may belong to someone else. Send the links, or tell us which to remove. | **(provisional)** guessed links kept; change or remove them in `SOCIAL_LINKS` in `src/lib/config.ts` |
 | Q-11 | **Srinagar–Sonamarg–Gulmarg brochure:** the 3★ Budget rate for **12 pax is ₹13,900**, higher than for 10 pax (₹12,700) — every other category gets cheaper with more people. Is ₹13,900 a typo (₹12,400?)? Should **extra bed and child-without-bed** be bookable online, or quoted on the call? | **(provisional)** copied as printed; extra bed / child rates are shown on the package page but not added to the online estimate. Editable in Admin → Packages → Pricing options |
