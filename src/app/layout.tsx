@@ -25,7 +25,7 @@ const marcellus = Marcellus({
 
 // Favicon / apple-touch-icon come from src/app/icon.jpeg and apple-icon.jpeg (file convention).
 export const metadata: Metadata = {
-  // Domain must be confirmed with the client; override via NEXT_PUBLIC_SITE_URL (see src/lib/seo.ts).
+  // Production domain from SITE_URL; override via NEXT_PUBLIC_SITE_URL (see src/lib/seo.ts).
   metadataBase: new URL(SITE_URL),
   title: {
     default: SITE_TITLE,

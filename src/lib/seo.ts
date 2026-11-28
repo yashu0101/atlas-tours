@@ -1,7 +1,7 @@
 import { SITE_CONFIG } from "./config";
 import type { FAQ } from "./types";
 
-// TODO: confirm the production domain with the client before launch.
+// Fallback is the confirmed production domain (Q-2, live since 2026-11-27).
 // Set NEXT_PUBLIC_SITE_URL in the deployment environment to override.
 export const SITE_URL = (process.env.NEXT_PUBLIC_SITE_URL || "https://atlastravelvns.com").replace(/\/+$/, "");
 
