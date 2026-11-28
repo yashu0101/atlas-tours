@@ -4,8 +4,8 @@ export const SITE_CONFIG: SiteConfig = {
   name: "Atlas Tour & Travels",
   phone: "+916388360881",
   whatsapp: "916388360881",
-  // C-09: public email pending client confirmation — change only this line.
-  email: "info@atlastours.in",
+  // C-09: public email confirmed by the client (2026-11-28) — change only this line.
+  email: "atlastoursvns@gmail.com",
   address: "Hotel Ganga Imperial, Tilamapur, Varanasi, Rustampur, Uttar Pradesh 221112",
   tagline: "Spiritual Journeys, Lifetime Memories",
   established: 1983,
