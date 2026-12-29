@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   addAdminSession, addAdminUser, addAuditEntry, deleteAdminUser, DuplicateEmailError, getAdminSession, getAdminUserByEmail,
   getAdminUserById, getAdminUsers, getAuditLog, pruneAdminSessions, revokeAdminSession, revokeAdminSessionsForUser, updateAdminUser,
+  isBuiltInLoginTurnedOff, setBuiltInLoginTurnedOff,
 } from "@/lib/db";
 import { AUDIT_ACTIONS } from "@/lib/audit";
 import { isIsoString, setupPgDb } from "../helpers/pglite-sql";
@@ -104,14 +105,37 @@ describe("Postgres: audit log", () => {
   });
 });
 
+describe("Postgres: built-in login setting (B-24)", () => {
+  it("defaults to on and stores the choice", async () => {
+    expect(await isBuiltInLoginTurnedOff()).toBe(false);
+    await setBuiltInLoginTurnedOff(true);
+    expect(await isBuiltInLoginTurnedOff()).toBe(true);
+    await setBuiltInLoginTurnedOff(true); // repeating is fine
+    await setBuiltInLoginTurnedOff(false);
+    expect(await isBuiltInLoginTurnedOff()).toBe(false);
+  });
+
+  it("reads as on while the table is missing (new code, /api/seed not run yet)", async () => {
+    await pg.db.query("DROP TABLE admin_settings");
+    expect(await isBuiltInLoginTurnedOff()).toBe(false);
+    await expect(setBuiltInLoginTurnedOff(true)).rejects.toMatchObject({ code: "42P01" });
+  });
+});
+
 describe("Postgres: login and sessions end to end", () => {
   it("authenticates a DB user and the session check reads the session row", async () => {
     const { authenticateAdmin, hashPassword } = await import("@/lib/auth");
     const u = await addAdminUser({ email: "pg@example.com", name: "PG", passwordHash: await hashPassword("a long password"), active: true });
-    expect(await authenticateAdmin("PG@example.com", "a long password")).toEqual({ email: "pg@example.com", userId: u.id });
+    expect(await authenticateAdmin("PG@example.com", "a long password")).toEqual({ email: "pg@example.com", userId: u.id, passwordHash: u.passwordHash });
     expect(await authenticateAdmin("pg@example.com", "wrong password")).toBeNull();
     await updateAdminUser(u.id, { active: false });
     expect(await authenticateAdmin("pg@example.com", "a long password")).toBeNull();
+    expect(await authenticateAdmin("admin@atlastours.com", "admin123")).toEqual({ email: "admin@atlastours.com", userId: "env" });
+  });
+
+  it("accepts the built-in login before migration v10 has run", async () => {
+    const { authenticateAdmin } = await import("@/lib/auth");
+    await pg.db.query("DROP TABLE admin_settings");
     expect(await authenticateAdmin("admin@atlastours.com", "admin123")).toEqual({ email: "admin@atlastours.com", userId: "env" });
   });
 });

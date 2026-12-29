@@ -1,6 +1,7 @@
 import fs from "fs";
 import path from "path";
-import { TourPackage, Enquiry, Booking, Review, GalleryImage, BlogPost, FAQ, Offer, DB, AdminDB, AdminUser, AdminSession, AuditEntry } from "./types";
+import { TourPackage, Enquiry, Booking, Review, GalleryImage, BlogPost, FAQ, Offer, DB, AdminDB, AdminUser, AdminSession, AuditEntry, PasswordLink } from "./types";
+import type { PasswordLinkInfo, PasswordLinkKind } from "./account-links";
 import { buildSeedDB, SEED_PACKAGES, SEED_REVIEWS, SEED_GALLERY, SEED_BLOGS, SEED_FAQS, SEED_OFFERS } from "./seed-data";
 import {
   BOOKING_FILTER_SPEC, ENQUIRY_FILTER_SPEC, EMPTY_BOOKING_FILTERS, EMPTY_ENQUIRY_FILTERS, REFERENCE_LENGTH,
@@ -14,6 +15,8 @@ type Row = Record<string, unknown>;
 export interface SqlClient {
   (strings: TemplateStringsArray, ...params: unknown[]): PromiseLike<Row[]>;
   query(text: string, params?: unknown[]): PromiseLike<Row[]>;
+  /** Runs un-awaited queries in one transaction; each sees what was committed before it started. */
+  transaction(queries: PromiseLike<Row[]>[]): Promise<Row[][]>;
 }
 
 // Test seam: tests install an in-process Postgres (PGlite) client here (tests/helpers/pglite-sql.ts).
@@ -63,7 +66,7 @@ interface Column {
 interface Entity<T extends { id: string }> {
   table: string;
   /** Array key in the JSON file: `DB` (db.json) or, with `file: "admin"`, `AdminDB` (db.admin.json). */
-  key: Exclude<keyof DB, "config"> | keyof AdminDB;
+  key: Exclude<keyof DB, "config"> | Exclude<keyof AdminDB, "settings" | "passwordLinks">;
   /** JSON backend only: "admin" keeps the rows in db.admin.json instead of db.json (N-8). */
   file?: "admin";
   /** Every field of T, in the order columns are written. */
@@ -158,6 +161,7 @@ const ADMIN_USERS: Entity<AdminUser> = {
   columns: {
     id, email: c("email"), name: c("name"), passwordHash: c("password_hash"), active: c("active"), createdAt,
     lastLoginAt: c("last_login_at", { type: "timestamp", optional: true }),
+    invitedAt: c("invited_at", { type: "timestamp", optional: true }),
   },
   patchable: ["name", "passwordHash", "active", "lastLoginAt"],
 };
@@ -450,7 +454,7 @@ function readAdminDB(): AdminDB {
     raw = fs.readFileSync(file, "utf-8");
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
-    return { adminUsers: [], adminSessions: [], auditLog: [] };
+    return { adminUsers: [], adminSessions: [], auditLog: [], settings: {}, passwordLinks: [] };
   }
   let data: Partial<AdminDB>;
   try {
@@ -458,7 +462,10 @@ function readAdminDB(): AdminDB {
   } catch (err) {
     throw new Error(`[db] ${file} is not valid JSON; refusing to overwrite it. Fix or delete the file. (${(err as Error).message})`);
   }
-  return { adminUsers: data.adminUsers ?? [], adminSessions: data.adminSessions ?? [], auditLog: data.auditLog ?? [] };
+  return {
+    adminUsers: data.adminUsers ?? [], adminSessions: data.adminSessions ?? [], auditLog: data.auditLog ?? [],
+    settings: data.settings ?? {}, passwordLinks: data.passwordLinks ?? [],
+  };
 }
 
 type JsonStore = Record<string, unknown>;
@@ -767,7 +774,150 @@ export async function addAdminUser(u: Omit<AdminUser, "id" | "createdAt">): Prom
 export async function updateAdminUser(userId: string, u: Partial<Pick<AdminUser, "name" | "passwordHash" | "active" | "lastLoginAt">>) {
   return adminUsers.update(userId, u);
 }
-export async function deleteAdminUser(userId: string) { return adminUsers.remove(userId); }
+export async function deleteAdminUser(userId: string) {
+  const removed = await adminUsers.remove(userId);
+  if (removed && !isPostgres()) await deletePasswordLinksForUser(userId); // Postgres: ON DELETE CASCADE
+  return removed;
+}
+
+// N-24: set-password links. Callers pass the token's hash; the token itself is never stored.
+const isLive = (l: PasswordLink, now: Date) => Date.parse(l.expiresAt) > now.getTime();
+
+/** What the set-password page shows for a link that works: unexpired, and its user is active. */
+export async function findPasswordLink(tokenHash: string, now = new Date()): Promise<PasswordLinkInfo | null> {
+  if (isPostgres()) {
+    const [row] = await getSQL().query(
+      `SELECT l.kind, u.email, u.name, l.expires_at FROM admin_password_links l JOIN admin_users u ON u.id = l.user_id
+       WHERE l.token_hash = $1 AND l.expires_at > $2 AND u.active`, [tokenHash, now.toISOString()]);
+    return row ? { kind: row.kind, email: row.email, name: row.name, expiresAt: toIsoString(row.expires_at) } as PasswordLinkInfo : null;
+  }
+  const db = readAdminDB();
+  const link = db.passwordLinks.find(l => l.tokenHash === tokenHash && isLive(l, now));
+  const user = link && db.adminUsers.find(u => u.id === link.userId && u.active);
+  return user ? { kind: link.kind, email: user.email, name: user.name, expiresAt: link.expiresAt } : null;
+}
+
+/**
+ * Stores a link an admin sends; the user's older links die. An invite also restarts `invitedAt`.
+ * Returns the user, or null (nothing stored) when they are gone, inactive, or joined since `link.kind` was chosen.
+ */
+export async function replacePasswordLinks(link: PasswordLink): Promise<AdminUser | null> {
+  if (isPostgres()) {
+    const [row] = await getSQL().query(
+      `WITH target AS (
+         UPDATE admin_users SET invited_at = CASE WHEN $3 = 'invite' THEN $4::timestamptz END
+         WHERE id = $2 AND active AND (invited_at IS NOT NULL) = ($3 = 'invite') RETURNING *
+       ), older AS (
+         DELETE FROM admin_password_links WHERE user_id IN (SELECT id FROM target)
+       ), added AS (
+         INSERT INTO admin_password_links (token_hash, user_id, kind, created_at, expires_at)
+         SELECT $1, id, $3, $4::timestamptz, $5::timestamptz FROM target
+       )
+       SELECT * FROM target`, [link.tokenHash, link.userId, link.kind, link.createdAt, link.expiresAt]);
+    return row ? fromRow(ADMIN_USERS, row) : null;
+  }
+  const db = readAdminDB();
+  const user = db.adminUsers.find(u => u.id === link.userId && u.active && Boolean(u.invitedAt) === (link.kind === "invite"));
+  if (!user) return null;
+  if (link.kind === "invite") user.invitedAt = link.createdAt;
+  db.passwordLinks = [...db.passwordLinks.filter(l => l.userId !== link.userId), link];
+  writeJsonFile(adminDbPath(), db);
+  return user;
+}
+
+/**
+ * Stores a forgot-password link next to the user's other links, unless `max` unexpired reset links
+ * exist already. False (nothing stored) then, and when the user is gone, inactive or has never joined.
+ */
+export async function addResetLink(link: PasswordLink, max: number): Promise<boolean> {
+  if (isPostgres()) {
+    const sql = getSQL();
+    // The row lock comes in a statement of its own: the count then sees what a parallel request stored.
+    const [, rows] = await sql.transaction([sql.query("SELECT 1 FROM admin_users WHERE id = $1 FOR UPDATE", [link.userId]), sql.query(
+      `WITH expired AS (DELETE FROM admin_password_links WHERE user_id = $2 AND expires_at <= $3::timestamptz)
+       INSERT INTO admin_password_links (token_hash, user_id, kind, created_at, expires_at)
+       SELECT $1, u.id, 'reset', $3::timestamptz, $4::timestamptz FROM admin_users u
+       WHERE u.id = $2 AND u.active AND u.invited_at IS NULL AND (
+         SELECT count(*) FROM admin_password_links WHERE user_id = $2 AND kind = 'reset' AND expires_at > $3::timestamptz
+       ) < $5::int RETURNING token_hash`, [link.tokenHash, link.userId, link.createdAt, link.expiresAt, max])]);
+    return rows.length > 0;
+  }
+  const db = readAdminDB();
+  const now = new Date(link.createdAt);
+  const links = db.passwordLinks.filter(l => l.userId !== link.userId || isLive(l, now));
+  const live = links.filter(l => l.userId === link.userId && l.kind === "reset").length;
+  if (live >= max || !db.adminUsers.some(u => u.id === link.userId && u.active && !u.invitedAt)) return false;
+  db.passwordLinks = [...links, link];
+  writeJsonFile(adminDbPath(), db);
+  return true;
+}
+
+/** Forgets a link whose mail did not go out. */
+export async function deletePasswordLink(tokenHash: string): Promise<void> {
+  if (isPostgres()) { await getSQL().query("DELETE FROM admin_password_links WHERE token_hash = $1", [tokenHash]); return; }
+  const db = readAdminDB();
+  db.passwordLinks = db.passwordLinks.filter(l => l.tokenHash !== tokenHash);
+  writeJsonFile(adminDbPath(), db);
+}
+
+/**
+ * Uses a link up: sets the password, clears `invitedAt`, ends the user's sessions and deletes all
+ * their links, in one step. Null when the link does not work (see `findPasswordLink`).
+ */
+export async function redeemPasswordLink(
+  tokenHash: string, passwordHash: string, now = new Date(),
+): Promise<{ userId: string; email: string; kind: PasswordLinkKind } | null> {
+  const at = now.toISOString();
+  if (isPostgres()) {
+    // The user row is locked first, so parallel uses (also of two links of one user) queue up here
+    // and the later one finds its link deleted. Every write is driven by that DELETE's result.
+    const [row] = await getSQL().query(
+      `WITH target AS (
+         SELECT u.id FROM admin_users u JOIN admin_password_links l ON l.user_id = u.id
+         WHERE l.token_hash = $1 AND l.expires_at > $2::timestamptz AND u.active FOR UPDATE OF u
+       ), used AS (
+         DELETE FROM admin_password_links l USING target WHERE l.token_hash = $1 AND l.user_id = target.id RETURNING l.user_id, l.kind
+       ), others AS (
+         DELETE FROM admin_password_links WHERE user_id IN (SELECT user_id FROM used) AND token_hash <> $1
+       ), signed_out AS (
+         UPDATE admin_sessions SET revoked_at = $2::timestamptz WHERE user_id IN (SELECT user_id FROM used) AND revoked_at IS NULL
+       )
+       UPDATE admin_users u SET password_hash = $3, invited_at = NULL FROM used WHERE u.id = used.user_id
+       RETURNING u.id, u.email, used.kind`, [tokenHash, at, passwordHash]);
+    if (!row) return null;
+    // That statement cannot see a session stored while it ran; a sign-in with the old password may
+    // just have done so (see startSession in auth.ts). The new password is saved either way.
+    await revokeAdminSessionsForUser(row.id as string).catch(err => console.error("[auth] ending late sessions failed:", err));
+    return { userId: row.id as string, email: row.email as string, kind: row.kind as PasswordLinkKind };
+  }
+  const db = readAdminDB();
+  const link = db.passwordLinks.find(l => l.tokenHash === tokenHash && isLive(l, now));
+  const user = link && db.adminUsers.find(u => u.id === link.userId && u.active);
+  if (!user) return null;
+  user.passwordHash = passwordHash;
+  delete user.invitedAt;
+  db.passwordLinks = db.passwordLinks.filter(l => l.userId !== user.id);
+  for (const s of db.adminSessions) if (s.userId === user.id) s.revokedAt ??= at;
+  writeJsonFile(adminDbPath(), db);
+  return { userId: user.id, email: user.email, kind: link.kind };
+}
+
+export async function deletePasswordLinksForUser(userId: string): Promise<void> {
+  if (isPostgres()) {
+    try {
+      await getSQL().query("DELETE FROM admin_password_links WHERE user_id = $1", [userId]);
+    } catch (err) {
+      // Migration v11 not applied yet: there are no links to delete.
+      if ((err as { code?: unknown }).code !== "42P01") throw err;
+    }
+    return;
+  }
+  const db = readAdminDB();
+  const keep = db.passwordLinks.filter(l => l.userId !== userId);
+  if (keep.length === db.passwordLinks.length) return;
+  db.passwordLinks = keep;
+  writeJsonFile(adminDbPath(), db);
+}
 
 export async function getAdminSession(sessionId: string): Promise<AdminSession | null> { return adminSessions.get(sessionId); }
 /** `s.id` is the JWT id (jti), generated by auth.ts. */
@@ -832,6 +982,34 @@ export async function pruneAuditLog(before: Date): Promise<number> {
   const n = db.auditLog.length - keep.length;
   if (n) { db.auditLog = keep; writeJsonFile(adminDbPath(), db); }
   return n;
+}
+
+// B-24: the owner's "built-in login is off" choice. No row (or no key) means on.
+const BUILT_IN_LOGIN_KEY = "built_in_login";
+
+export async function isBuiltInLoginTurnedOff(): Promise<boolean> {
+  if (!isPostgres()) return readAdminDB().settings.builtInLogin === "off";
+  try {
+    const rows = await getSQL().query("SELECT value FROM admin_settings WHERE key = $1", [BUILT_IN_LOGIN_KEY]);
+    return rows[0]?.value === "off";
+  } catch (err) {
+    // Migration v10 not applied yet (new code before /api/seed): login must keep working.
+    if ((err as { code?: unknown }).code === "42P01") return false;
+    throw err;
+  }
+}
+
+export async function setBuiltInLoginTurnedOff(off: boolean): Promise<void> {
+  if (isPostgres()) {
+    await getSQL().query(
+      "INSERT INTO admin_settings (key, value, updated_at) VALUES ($1, $2, now()) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()",
+      [BUILT_IN_LOGIN_KEY, off ? "off" : "on"]);
+    return;
+  }
+  const db = readAdminDB();
+  if (off) db.settings.builtInLogin = "off";
+  else delete db.settings.builtInLogin;
+  writeJsonFile(adminDbPath(), db);
 }
 
 /** Newest first, at most `limit` entries. */

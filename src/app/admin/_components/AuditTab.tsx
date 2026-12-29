@@ -10,9 +10,13 @@ const LIMIT = 200;
 const ACTION_LABELS: Record<AuditAction, string> = {
   create: "Created", update: "Updated", delete: "Deleted", login: "Logged in", logout: "Logged out",
   login_failed: "Failed login", signout_all: "Signed out all devices", password_change: "Changed password",
+  builtin_login_off: "Turned off built-in login", builtin_login_on: "Turned on built-in login",
+  invite: "Sent invite", invite_accepted: "Accepted invite", reset_link: "Sent reset link", password_reset: "Reset password",
 };
 const ACTION_BADGE: Partial<Record<AuditAction, string>> = {
   create: "badge-active", delete: "badge-cancelled", login_failed: "badge-failed", update: "badge-new", password_change: "badge-pending",
+  builtin_login_off: "badge-pending", builtin_login_on: "badge-new",
+  invite: "badge-new", invite_accepted: "badge-active", reset_link: "badge-pending", password_reset: "badge-pending",
 };
 const ENTITY_LABELS: Record<string, string> = {
   packages: "Package", reviews: "Review", gallery: "Gallery image", blogs: "Blog post", faqs: "FAQ", offers: "Offer",

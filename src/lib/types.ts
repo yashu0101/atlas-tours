@@ -185,6 +185,8 @@ export interface AdminUser {
   active: boolean;
   createdAt: string;
   lastLoginAt?: string;
+  /** N-24: when the last invite was sent. Cleared once they set a password; unset = has joined. */
+  invitedAt?: string;
 }
 
 /** What the admin API returns for a user. */
@@ -208,7 +210,9 @@ export interface AdminSession {
 
 export type AuditAction =
   | "create" | "update" | "delete"
-  | "login" | "logout" | "login_failed" | "signout_all" | "password_change";
+  | "login" | "logout" | "login_failed" | "signout_all" | "password_change"
+  | "builtin_login_off" | "builtin_login_on"
+  | "invite" | "invite_accepted" | "reset_link" | "password_reset";
 
 /** One admin action. `details` lists the changed field NAMES only — never values or passwords. */
 export interface AuditEntry {
@@ -221,9 +225,37 @@ export interface AuditEntry {
   details: string[];
 }
 
+/** The built-in (server-settings) login as the Users tab shows it (B-24). */
+export interface BuiltInLogin {
+  /** Its email, or null when the server settings provide no built-in login. */
+  email: string | null;
+  /** Whether it can sign in right now. */
+  enabled: boolean;
+  /** Kept on by `ADMIN_BUILTIN_LOGIN=on`, so it cannot be turned off here. */
+  forced: boolean;
+  /** A stored admin uses the same email, so it cannot be turned on while that admin exists. */
+  emailInUse: boolean;
+}
+
+/** Choices the owner makes in the admin (Postgres: the `admin_settings` table). */
+export interface AdminSettings {
+  builtInLogin?: "off";
+}
+
+/** N-24: an unused set-password link. Only the token's SHA-256 is stored, never the token. */
+export interface PasswordLink {
+  tokenHash: string;
+  userId: string;
+  kind: "invite" | "reset";
+  createdAt: string;
+  expiresAt: string;
+}
+
 /** The JSON backend's admin file (`db.admin.json`). */
 export interface AdminDB {
   adminUsers: AdminUser[];
   adminSessions: AdminSession[];
   auditLog: AuditEntry[];
+  settings: AdminSettings;
+  passwordLinks: PasswordLink[];
 }

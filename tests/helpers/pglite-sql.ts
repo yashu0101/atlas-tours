@@ -15,7 +15,7 @@ interface LazyQuery extends PromiseLike<Row[]> {
 export interface PgliteSql extends SqlClient {
   (strings: TemplateStringsArray, ...params: unknown[]): LazyQuery;
   query(text: string, params?: unknown[]): LazyQuery;
-  transaction(queries: LazyQuery[] | ((sql: PgliteSql) => LazyQuery[])): Promise<Row[][]>;
+  transaction(queries: PromiseLike<Row[]>[] | ((sql: PgliteSql) => LazyQuery[])): Promise<Row[][]>;
 }
 
 /**
@@ -37,7 +37,7 @@ export function createPgliteSql(db: PGlite): PgliteSql {
     lazy(strings.reduce((acc, s, i) => acc + `$${i}` + s), values)) as PgliteSql;
   sql.query = (text, params = []) => lazy(text, params);
   sql.transaction = async queries => {
-    const list = typeof queries === "function" ? queries(sql) : queries;
+    const list = (typeof queries === "function" ? queries(sql) : queries) as LazyQuery[];
     return db.transaction(async tx => {
       const out: Row[][] = [];
       for (const q of list) out.push((await tx.query<Row>(q.text, q.params)).rows);

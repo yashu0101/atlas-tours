@@ -18,12 +18,18 @@ export default defineConfig({
     baseURL: `http://localhost:${PORT}`,
     trace: "on-first-retry",
   },
-  projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"] } }],
+  projects: [
+    { name: "chromium", testIgnore: "**/built-in-login.spec.ts", use: { ...devices["Desktop Chrome"] } },
+    // Switches off the built-in login the other specs sign in with, so it runs alone, after them.
+    // Skipped when one of them fails; run it by itself with --project=built-in-login --no-deps.
+    { name: "built-in-login", testMatch: "**/built-in-login.spec.ts", dependencies: ["chromium"], use: { ...devices["Desktop Chrome"] } },
+  ],
   webServer: {
     command: `npm run dev -- -p ${PORT}`,
     url: `http://localhost:${PORT}`,
     reuseExistingServer: false,
     timeout: 120_000,
-    env: { JSON_DB_PATH: jsonDbPath, DATABASE_URL: "" },
+    // The email settings are blanked, so a test can never send real mail.
+    env: { JSON_DB_PATH: jsonDbPath, DATABASE_URL: "", RESEND_API_KEY: "", NOTIFY_FROM: "", NOTIFY_EMAIL: "" },
   },
 });

@@ -346,3 +346,15 @@ describe("notifyAfterResponse", () => {
     await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
   });
 });
+
+describe("runAfterResponse", () => {
+  it("hands the task to after(), or runs it in the background outside a request scope", async () => {
+    const task = vi.fn(async () => {});
+    notify.runAfterResponse(task);
+    expect(afterMock).toHaveBeenCalledWith(task);
+    expect(task).not.toHaveBeenCalled();
+    afterMock.mockImplementation(() => { throw new Error("outside a request scope"); });
+    notify.runAfterResponse(task);
+    expect(task).toHaveBeenCalledTimes(1);
+  });
+});

@@ -149,6 +149,54 @@ describe("migrations: v6 admin users / sessions / audit (N-8)", () => {
   });
 });
 
+describe("migrations: v10 built-in login setting (B-24)", () => {
+  it("upgrades a v9 database, keeps its audit log and allows the new audit actions", async () => {
+    await pg.db.query("CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())");
+    for (const m of MIGRATIONS.filter(m => m.version <= 9)) {
+      await exec(m.statements);
+      await pg.db.query("INSERT INTO schema_migrations (version, name) VALUES ($1, $2)", [m.version, m.name]);
+    }
+    const addAudit = (id: string, action: string) =>
+      pg.db.query("INSERT INTO audit_log (id, created_at, actor_email, action) VALUES ($1, now(), 'a@example.com', $2)", [id, action]);
+    await addAudit("before", "login");
+    await expect(addAudit("too-early", "builtin_login_off")).rejects.toThrow(/audit_log_action_valid/);
+
+    await init();
+
+    expect(await versions()).toEqual(MIGRATIONS.map(m => m.version));
+    expect(await columnType("admin_settings", "value")).toBe("text");
+    await addAudit("off", "builtin_login_off");
+    await addAudit("on", "builtin_login_on");
+    await expect(addAudit("bad", "hack")).rejects.toThrow(/audit_log_action_valid/);
+    expect((await pg.db.query("SELECT id FROM audit_log ORDER BY seq")).rows).toEqual([{ id: "before" }, { id: "off" }, { id: "on" }]);
+  });
+});
+
+describe("migrations: v11 invites and set-password links (N-24)", () => {
+  it("upgrades a v10 database: existing admins count as joined, and the new audit actions are allowed", async () => {
+    await pg.db.query("CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())");
+    for (const m of MIGRATIONS.filter(m => m.version <= 10)) {
+      await exec(m.statements);
+      await pg.db.query("INSERT INTO schema_migrations (version, name) VALUES ($1, $2)", [m.version, m.name]);
+    }
+    await pg.db.query("INSERT INTO admin_users (id,email,name,password_hash,created_at) VALUES ('u1','old@example.com','Old',$1,now())", ["$2b$12$" + "a".repeat(53)]);
+    const addAudit = (action: string) =>
+      pg.db.query("INSERT INTO audit_log (id, created_at, actor_email, action) VALUES ($1, now(), 'a@example.com', $1)", [action]);
+    await addAudit("builtin_login_off");
+    await expect(addAudit("invite")).rejects.toThrow(/audit_log_action_valid/);
+
+    await init();
+
+    expect(await versions()).toEqual(MIGRATIONS.map(m => m.version));
+    expect(await getAdminUserByEmail("old@example.com")).toMatchObject({ id: "u1", active: true, invitedAt: undefined });
+    expect(await columnType("admin_users", "invited_at")).toBe("timestamp with time zone");
+    expect(await columnType("admin_password_links", "expires_at")).toBe("timestamp with time zone");
+    for (const action of ["invite", "invite_accepted", "reset_link", "password_reset"]) await addAudit(action);
+    await expect(addAudit("hack")).rejects.toThrow(/audit_log_action_valid/);
+    expect((await pg.db.query("SELECT id FROM audit_log")).rows).toHaveLength(5);
+  });
+});
+
 describe("migrations: fresh database", () => {
   it("creates the latest schema, seeds, and re-runs safely", async () => {
     await init();
@@ -165,6 +213,7 @@ describe("migrations: fresh database", () => {
       "packages_created_at_idx", "enquiries_created_at_idx", "bookings_created_at_idx", "reviews_created_at_idx",
       "gallery_created_at_idx", "blogs_created_at_idx", "offers_created_at_idx", "faqs_sort_order_idx", "bookings_id_prefix_idx",
       "admin_users_email_unique", "admin_sessions_user_id_idx", "admin_sessions_expires_at_idx", "audit_log_created_at_idx",
+      "admin_password_links_user_id_idx",
     ]));
   });
 

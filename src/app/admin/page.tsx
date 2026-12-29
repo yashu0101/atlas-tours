@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 
@@ -48,6 +48,9 @@ export default function AdminPage() {
   const [loading, setLoading] = useState(true);
   const [me, setMe] = useState<{ email: string; userId: string } | null>(null);
   const [tab, setTab] = useState<Tab>("dashboard");
+  // A-09: phone "Menu" button that lists every section (the sidebar is a sideways strip there).
+  const [menuOpen, setMenuOpen] = useState(false);
+  const navRef = useRef<HTMLElement>(null);
   const [packages, setPackages] = useState<TourPackage[]>([]);
   // Bookings / enquiries are paged by the server inside their tabs; the page only keeps the summary (review point #6).
   const [summary, setSummary] = useState<InboxSummary | null>(null);
@@ -109,6 +112,15 @@ export default function AdminPage() {
     return () => { cancelled = true; };
   }, [loading, router, applySummary]);
 
+  // A-09: keep the current section visible in the closed strip (no effect on the desktop sidebar).
+  useEffect(() => {
+    const nav = navRef.current;
+    const current = nav?.querySelector<HTMLElement>('[aria-current="page"]');
+    if (!nav || !current || menuOpen) return;
+    const box = nav.getBoundingClientRect(), item = current.getBoundingClientRect();
+    nav.scrollLeft += item.left - box.left - (box.width - item.width) / 2;
+  }, [tab, menuOpen]);
+
   const logout = async () => { await fetch("/api/auth/logout", { method: "POST" }); router.push("/login"); };
   // N-8: revokes every session of this admin (all browsers/devices, this one included).
   const signOutAll = async () => {
@@ -134,7 +146,7 @@ export default function AdminPage() {
     reviews: reviews.filter(isAwaitingApproval).length,
   };
 
-  const go = (tk: Tab) => { setTab(tk); window.scrollTo({ top: 0 }); };
+  const go = (tk: Tab) => { setTab(tk); setMenuOpen(false); window.scrollTo({ top: 0 }); };
 
   // aria-label keeps the button's accessible name to the bare label; the count is announced via title.
   const navItem = (tk: Tab) => (
@@ -150,21 +162,27 @@ export default function AdminPage() {
     <div className="adm-root">
       <AdminStyles />
       <div className="adm-shell">
-        <aside className="adm-side">
+        <aside className="adm-side" onKeyDown={e => { if (e.key === "Escape") setMenuOpen(false); }}>
           <div className="adm-brand">
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img src="/images/atlas-logo.jpeg" alt="" />
             <h1>Atlas Tour &amp; Travels <span>Admin</span></h1>
           </div>
-          <nav className="adm-nav" aria-label="Admin sections">
-            {navItem("dashboard")}
-            <div className="adm-nav-group">Inbox</div>
-            {INBOX_TABS.map(navItem)}
-            <div className="adm-nav-group">Website content</div>
-            {CONTENT_TABS.map(navItem)}
-            <div className="adm-nav-group">Administration</div>
-            {ADMIN_TABS.map(navItem)}
-          </nav>
+          <div className={`adm-nav-row${menuOpen ? " open" : ""}`}>
+            <button type="button" className="adm-nav-item adm-menu-btn" aria-expanded={menuOpen} aria-controls="adm-sections"
+              onClick={() => setMenuOpen(o => !o)}>
+              <Icon name={menuOpen ? "close" : "menu"} /><span>Menu</span>
+            </button>
+            <nav id="adm-sections" ref={navRef} className="adm-nav" aria-label="Admin sections">
+              {navItem("dashboard")}
+              <div className="adm-nav-group">Inbox</div>
+              {INBOX_TABS.map(navItem)}
+              <div className="adm-nav-group">Website content</div>
+              {CONTENT_TABS.map(navItem)}
+              <div className="adm-nav-group">Administration</div>
+              {ADMIN_TABS.map(navItem)}
+            </nav>
+          </div>
           <div className="adm-side-foot">
             <button type="button" className="adm-nav-item" onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
               aria-label={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"}>
@@ -194,7 +212,7 @@ export default function AdminPage() {
             {tab === "blogs" && <BlogsTab {...blogsTab} />}
             {tab === "faqs" && <FaqsTab {...faqsTab} />}
             {tab === "offers" && <OffersTab {...offersTab} />}
-            {tab === "users" && <UsersTab currentUserId={me?.userId ?? ""} />}
+            {tab === "users" && me && <UsersTab me={me} />}
             {tab === "audit" && <AuditTab />}
           </div>
         </main>

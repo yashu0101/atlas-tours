@@ -28,17 +28,21 @@ export function Empty({ children }: { children: ReactNode }) {
 
 const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
+export const DISCARD_QUESTION = "Discard your unsaved changes?";
+
 // Dialog: focus moves in on open, Tab stays inside, focus returns to the opener on close.
 // The ✕ button (and the form's Cancel) close straight away; Escape and a backdrop click are
-// easy to hit by accident, so they ask first once something has been typed.
-export function Modal({ onClose, children }: { onClose: () => void; children: ReactNode }) {
+// easy to hit by accident, so they ask first once something has been typed, or always when
+// `confirmClose` gives the question.
+export function Modal({ onClose, confirmClose, children }: { onClose: () => void; confirmClose?: string; children: ReactNode }) {
   const ref = useRef<HTMLDivElement>(null);
   const titleId = useId();
   const dirty = useRef(false);
   const close = useRef(onClose);
   useEffect(() => { close.current = onClose; });
   const closeIfConfirmed = () => {
-    if (!dirty.current || confirm("Discard your unsaved changes?")) close.current();
+    const question = confirmClose ?? (dirty.current ? DISCARD_QUESTION : "");
+    if (!question || confirm(question)) close.current();
   };
   const closeRef = useRef(closeIfConfirmed);
   useEffect(() => { closeRef.current = closeIfConfirmed; });

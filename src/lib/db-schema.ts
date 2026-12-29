@@ -216,6 +216,36 @@ END $$`,
       "ALTER TABLE packages ADD CONSTRAINT packages_pricing_object CHECK (pricing IS NULL OR jsonb_typeof(pricing) = 'object')",
     ],
   },
+  {
+    // B-24: choices made in the admin (first one: the built-in login turned off), and the
+    // two audit actions that record them.
+    version: 10,
+    name: "admin_settings",
+    statements: [
+      "CREATE TABLE admin_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT now())",
+      "ALTER TABLE audit_log DROP CONSTRAINT audit_log_action_valid",
+      "ALTER TABLE audit_log ADD CONSTRAINT audit_log_action_valid CHECK (action IN ('create','update','delete','login','logout','login_failed','signout_all','password_change','builtin_login_off','builtin_login_on'))",
+    ],
+  },
+  {
+    // N-24: invites and forgot password. invited_at: NULL = has joined (every existing admin).
+    // Only a link's SHA-256 is stored; links go with their user.
+    version: 11,
+    name: "password_links",
+    statements: [
+      "ALTER TABLE admin_users ADD COLUMN invited_at TIMESTAMPTZ",
+      `CREATE TABLE admin_password_links (
+  token_hash TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES admin_users(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL CONSTRAINT admin_password_links_kind_valid CHECK (kind IN ('invite','reset')),
+  created_at TIMESTAMPTZ NOT NULL,
+  expires_at TIMESTAMPTZ NOT NULL
+)`,
+      "CREATE INDEX admin_password_links_user_id_idx ON admin_password_links (user_id)",
+      "ALTER TABLE audit_log DROP CONSTRAINT audit_log_action_valid",
+      "ALTER TABLE audit_log ADD CONSTRAINT audit_log_action_valid CHECK (action IN ('create','update','delete','login','logout','login_failed','signout_all','password_change','builtin_login_off','builtin_login_on','invite','invite_accepted','reset_link','password_reset'))",
+    ],
+  },
 ];
 
 /**
