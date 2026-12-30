@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
-import { verifySession, type AdminIdentity } from "./auth";
+import { MAX_PASSWORD_BYTES, MIN_PASSWORD, WRONG_OWN_PASSWORD } from "./account-links";
+import { checkAdminPassword, verifySession, type AdminIdentity } from "./auth";
 import { parsePricing } from "./pricing";
+import { consume, ownPasswordKey, resetLimit } from "./rate-limit";
 
 /**
  * Shared helpers for API route handlers (B-03).
@@ -37,6 +39,24 @@ export function withHandler(handler: Handler): Handler {
   };
 }
 
+/**
+ * For routes that need the newest migration: until `/api/seed` has applied it, a table (42P01) or
+ * a column (42703) is missing, and the answer says what to do instead of being a 500.
+ */
+export function needsLatestSchema(handler: Handler): Handler {
+  return async (req) => {
+    try {
+      return await handler(req);
+    } catch (err) {
+      const code = (err as { code?: unknown } | null)?.code;
+      if (code !== "42P01" && code !== "42703") throw err;
+      const text = "The database needs updating first: run POST /api/seed";
+      console.error(`[db] ${req.method} ${req.nextUrl.pathname}: ${text}`);
+      throw new HttpError(503, text);
+    }
+  };
+}
+
 /** 401 unless there is a valid admin session; returns who is acting (for the audit log, N-8). */
 export async function requireAdmin(): Promise<AdminIdentity> {
   const s = await verifySession();
@@ -51,6 +71,37 @@ export async function wantsAll(req: NextRequest): Promise<boolean> {
 }
 
 export type Body = Record<string, unknown>;
+
+// Wrong-password tries per account before a 15-minute lockout.
+const PASSWORD_TRIES = 5;
+const PASSWORD_WINDOW_MS = 15 * 60 * 1000;
+
+/**
+ * B-21, B-23: actions that open a way into the admin need the signed-in admin's own password
+ * (`currentPassword` in the body), so an unlocked screen is not enough. Each try is counted
+ * before the compare (a parallel burst cannot slip past the limit); a right answer clears it.
+ * 400, never 401: the admin UI reads 401 as "your session ended".
+ */
+export async function requireCurrentPassword(body: Body, admin: AdminIdentity): Promise<void> {
+  const given = body.currentPassword;
+  if (typeof given !== "string" || !given) throw badRequest("Enter your current password");
+  const key = ownPasswordKey(admin.userId);
+  if (await consume(key, PASSWORD_TRIES, PASSWORD_WINDOW_MS)) {
+    throw new HttpError(429, "Too many wrong passwords. Try again in 15 minutes.");
+  }
+  if (!(await checkAdminPassword(admin.userId, given))) throw badRequest(WRONG_OWN_PASSWORD);
+  await resetLimit(key);
+}
+
+/** The new admin password in `password`. Too long is refused: bcrypt would silently ignore the end. */
+export function newPassword(body: Body): string {
+  const p = body.password;
+  if (typeof p !== "string") throw badRequest("password must be a string");
+  if (p.length < MIN_PASSWORD) throw badRequest(`password must be at least ${MIN_PASSWORD} characters`);
+  if (new TextEncoder().encode(p).length > MAX_PASSWORD_BYTES) throw badRequest(`password must be at most ${MAX_PASSWORD_BYTES} bytes`);
+  if (!p.trim()) throw badRequest("password cannot be blank");
+  return p;
+}
 
 /** Parses the JSON body; malformed JSON or a non-object body is a 400. */
 export async function readJson(req: NextRequest): Promise<Body> {

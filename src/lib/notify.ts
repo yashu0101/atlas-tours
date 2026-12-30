@@ -155,9 +155,10 @@ function button(href: string, label: string): string {
   );
 }
 
-function layout(heading: string, inner: string, footer: string): string {
+/** The frame shared by every email. `head` is optional markup for `<head>`. */
+export function layout(heading: string, inner: string, footer: string, head = ""): string {
   return (
-    `<!doctype html><html><body style="margin:0;padding:0;background:#f7f2ec;">` +
+    `<!doctype html><html>${head && `<head>${head}</head>`}<body style="margin:0;padding:0;background:#f7f2ec;">` +
     `<div style="max-width:600px;margin:0 auto;padding:24px;font-family:Arial,Helvetica,sans-serif;color:#2b2118;line-height:1.5;">` +
     `<div style="background:#ffffff;border-radius:8px;padding:24px;">` +
     `<p style="margin:0 0 4px;color:#b8561b;font-weight:700;">${escapeHtml(SITE)}</p>` +
@@ -544,21 +545,23 @@ export async function notifySubmission(event: NotifyEvent): Promise<void> {
 }
 
 /**
- * Called by the public form routes once the record is saved. Schedules the emails with
- * `after()` so they run after the response has been sent (the platform keeps the function
- * alive until they finish; on Vercel this uses waitUntil). Never throws and never delays the
- * response.
+ * Runs `task` with `after()`, once the response has been sent (the platform keeps the function
+ * alive until it finishes; on Vercel this uses waitUntil), so it never delays the response.
+ * `task` must not reject.
  *
  * Outside a request scope (`after()` throws there, e.g. when a handler is called directly in
  * a script) it falls back to a fire-and-forget promise; on serverless that promise may be cut
  * off when the instance freezes, which is acceptable for a best-effort notification.
  */
-export function notifyAfterResponse(event: NotifyEvent): void {
-  if (!notifyConfig()) return;
-  const task = () => notifySubmission(event);
+export function runAfterResponse(task: () => Promise<unknown>): void {
   try {
     after(task);
   } catch {
     void task();
   }
+}
+
+/** Called by the public form routes once the record is saved. Never throws and never delays the response. */
+export function notifyAfterResponse(event: NotifyEvent): void {
+  if (notifyConfig()) runAfterResponse(() => notifySubmission(event));
 }

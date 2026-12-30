@@ -177,6 +177,11 @@ export async function resetLimit(key: string): Promise<void> {
   await withStore(async (cfg, k) => { await redis(cfg, [["DEL", k]]); }, () => undefined, key);
 }
 
+/** Counts failed sign-ins per IP; saving a new password through a link clears it (N-24). */
+export const loginFailuresKey = (ip: string) => `login:${ip}`;
+/** Counts wrong tries at the signed-in admin's own password; cleared the same way. */
+export const ownPasswordKey = (userId: string) => `current-password:${userId}`;
+
 /**
  * Best-effort client IP, used only as a rate-limit key.
  *

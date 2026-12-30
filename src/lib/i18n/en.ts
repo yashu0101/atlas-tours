@@ -769,5 +769,34 @@ export const en = {
       ownerIntro: "A customer has submitted a review. It stays hidden on the site until you activate it in the admin Reviews tab.",
       ratingValue: "{rating} / 5",
     },
+    /** N-24: mails about an admin's own login (src/lib/account-mail.ts). Subjects never contain names. */
+    account: {
+      loginEmail: "Login email: {email}",
+      linkUntil: "This link works once, until {until} IST.",
+      copyLink: "If the button does not work, copy this address into your browser:",
+      invite: {
+        subject: "Set your password for the {site} admin",
+        heading: "Set your password",
+        intro: "{inviter} has added you as an admin of the {site} website. Choose a password to start.",
+        introNoName: "You have been added as an admin of the {site} website. Choose a password to start.",
+        cta: "Set my password",
+        footer: "Not expecting this? Ignore this email and nothing will change.",
+      },
+      reset: {
+        subject: "Change your {site} admin password",
+        heading: "Choose a new password",
+        intro: "We received a request to change the password for this admin account.",
+        cta: "Choose a new password",
+        footer: "Did not ask for this? Ignore this email. Your password stays the same.",
+      },
+      changed: {
+        subject: "Your admin password was changed",
+        intro: "The password for {email} was just changed. If this was not you, ask another admin to send you a reset link at once.",
+      },
+      builtIn: {
+        subject: "About your admin login",
+        intro: "Someone asked to reset this login. Its password is kept in the server settings, so it cannot be changed by email. Ask the person who manages your hosting, or another admin.",
+      },
+    },
   },
 };

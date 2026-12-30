@@ -62,3 +62,25 @@ export const sendEntity = async <T,>(url: string, method: "POST" | "PATCH", payl
   if (!res.ok) { await reportFailure(action, res); return null; }
   return (await res.json()) as T;
 };
+
+/** `error` is ready to show. Status 0: the server was not reached. */
+export type SendResult<T> = { ok: true; data: T } | { ok: false; status: number; error: string };
+// For dialogs that show the error themselves (own-password dialogs). Never alerts, except that an
+// expired session goes to the login page like everywhere else.
+export const trySend = async <T,>(url: string, method: "POST" | "PATCH", payload: unknown): Promise<SendResult<T>> => {
+  let res: Response;
+  try {
+    res = await fetch(url, { method, headers: jsonHeaders, body: JSON.stringify(payload) });
+  } catch (err) {
+    console.error(`${method} ${url} failed (network)`, err);
+    return { ok: false, status: 0, error: "Could not reach the server. Check your internet connection and try again." };
+  }
+  if (res.ok) return { ok: true, data: (await res.json()) as T };
+  if (res.status === 401) {
+    await reportFailure(`${method} ${url}`, res);
+    return { ok: false, status: 401, error: "Your session has expired. Log in again to continue." };
+  }
+  const body = (await res.json().catch(() => null)) as { error?: string } | null;
+  console.error(`${method} ${url} failed (${res.status})`, body);
+  return { ok: false, status: res.status, error: body?.error ?? `Something went wrong (${res.status}). Please try again.` };
+};

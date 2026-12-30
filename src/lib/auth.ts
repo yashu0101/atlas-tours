@@ -1,8 +1,11 @@
-import { SignJWT, jwtVerify } from "jose";
+import { SignJWT, decodeJwt, jwtVerify } from "jose";
 import { cookies } from "next/headers";
 import { timingSafeEqual, createHash, createHmac, randomUUID } from "crypto";
 import { compare as bcryptCompare, hash as bcryptHash } from "bcryptjs";
-import { addAdminSession, getAdminSession, getAdminUserByEmail, getAdminUserById, normalizeEmail } from "./db";
+import {
+  addAdminSession, getAdminSession, getAdminUserByEmail, getAdminUserById, getAdminUsers, isBuiltInLoginTurnedOff,
+  normalizeEmail, revokeAdminSession, setBuiltInLoginTurnedOff,
+} from "./db";
 import { ENV_ADMIN_ID } from "./types";
 
 const COOKIE_NAME = "admin_session";
@@ -70,6 +73,44 @@ function resolveAdminCredentials(): AdminCredentials | null {
     return null;
   }
   return passwordHash ? { email: email!, passwordHash } : { email: email!, password: password! };
+}
+
+/** Server setting that keeps the built-in login on whatever the Users tab says (forgot-password recovery). */
+function builtInLoginForced(): boolean {
+  const value = process.env.ADMIN_BUILTIN_LOGIN?.trim().toLowerCase();
+  if (value && value !== "on") logConfigError('ADMIN_BUILTIN_LOGIN is ignored: "on" is the only value it takes.');
+  return value === "on";
+}
+
+export interface BuiltInLoginState {
+  /** The built-in account's email (lower-case), or null when server settings don't provide one. */
+  email: string | null;
+  /** Whether it can sign in right now. */
+  enabled: boolean;
+  forced: boolean;
+  /** The owner's stored choice. `enabled` can still be true: forced, or the safety net below. */
+  turnedOff: boolean;
+}
+
+/**
+ * B-24: whether the built-in login works. The owner can turn it off in the Users tab, but it
+ * comes back when no active added admin is left, so nobody is locked out. Someone invited who
+ * never set a password cannot sign in, so they do not count (N-24).
+ */
+export async function getBuiltInLoginState(): Promise<BuiltInLoginState> {
+  const creds = resolveAdminCredentials();
+  const forced = builtInLoginForced();
+  const turnedOff = await isBuiltInLoginTurnedOff();
+  const enabled = creds !== null && (forced || !turnedOff || !(await getAdminUsers()).some(u => u.active && !u.invitedAt));
+  return { email: creds ? normalizeEmail(creds.email) : null, enabled, forced, turnedOff };
+}
+
+/** Run after a built-in sign-in: if only the safety net let it in, store it as on again. */
+export async function restoreStrandedBuiltInLogin(): Promise<boolean> {
+  const { enabled, forced, turnedOff } = await getBuiltInLoginState();
+  if (!turnedOff || forced || !enabled) return false;
+  await setBuiltInLoginTurnedOff(false);
+  return true;
 }
 
 /**
@@ -177,6 +218,23 @@ export async function createSession(
 }
 
 /**
+ * The session token for someone `authenticateAdmin` let in, or null when their password or access
+ * changed while the slow password check ran: that change ended their sessions before this one
+ * existed. So this looks again after storing the session; whoever changes a password or access
+ * ends the sessions after storing the change. One of the two always sees the other.
+ */
+export async function startSession(
+  who: AuthenticatedAdmin, opts: { userAgent?: string | null; ip?: string | null },
+): Promise<string | null> {
+  const token = await createSession(who.email, { ...opts, userId: who.userId });
+  if (who.userId === ENV_ADMIN_ID) return token; // verifySession checks its password and switch every time
+  const user = await getAdminUserById(who.userId);
+  if (user?.active && user.passwordHash === who.passwordHash) return token;
+  await revokeAdminSession(decodeJwt(token).jti!);
+  return null;
+}
+
+/**
  * Checks the session cookie: a valid JWT (alg/iss/aud/role/sv, B-08) AND a matching
  * `admin_sessions` row that is not revoked or expired AND an account that may still log in
  * (an active DB user, or the env admin while ADMIN_EMAIL still names it). One DB read for the
@@ -206,6 +264,8 @@ export async function verifySession(): Promise<SessionCheck> {
       if (!creds || normalizeEmail(creds.email) !== normalizeEmail(session.email)) return { authenticated: false };
       // The env password/hash changed since this session was created: it no longer counts.
       if (typeof payload.ec !== "string" || !safeEqual(payload.ec, envCredentialTag(secret, creds))) return { authenticated: false };
+      // Turned off in the Users tab since this session was created (B-24).
+      if (!(await getBuiltInLoginState()).enabled) return { authenticated: false };
     } else {
       const user = await getAdminUserById(session.userId);
       if (!user || !user.active) return { authenticated: false };
@@ -223,10 +283,34 @@ export async function verifySession(): Promise<SessionCheck> {
 export const BCRYPT_COST = 12;
 export const hashPassword = (password: string) => bcryptHash(password, BCRYPT_COST);
 
+/** bcrypt compare that treats a malformed stored hash as "no match" and says which one is broken. */
+async function matchesHash(password: string, hash: string, what: string): Promise<boolean> {
+  try {
+    return await bcryptCompare(password, hash);
+  } catch (err) {
+    logConfigError(`${what} is not a valid bcrypt hash (${err instanceof Error ? err.message : String(err)}).`);
+    return false;
+  }
+}
+
+/** Is this the password of the signed-in account (`env` or a stored admin)? Asked before account changes (B-21, B-23). */
+export async function checkAdminPassword(userId: string, password: string): Promise<boolean> {
+  if (userId !== ENV_ADMIN_ID) {
+    const user = await getAdminUserById(userId);
+    return user !== null && matchesHash(password, user.passwordHash, "admin_users.password_hash");
+  }
+  const creds = resolveAdminCredentials();
+  if (!creds) return false;
+  return "passwordHash" in creds ? matchesHash(password, creds.passwordHash, "ADMIN_PASSWORD_HASH") : safeEqual(password, creds.password);
+}
+
 // bcrypt hash compared against when no account matches, so an unknown e-mail costs the same
 // time as a wrong password (no user enumeration by timing). Created once, lazily.
 let dummyHash: Promise<string> | null = null;
 const getDummyHash = () => (dummyHash ??= bcryptHash(randomUUID(), BCRYPT_COST));
+
+/** `passwordHash`: the hash the password was checked against (stored admins only). Never send or log it. */
+export interface AuthenticatedAdmin { email: string; userId: string; passwordHash?: string }
 
 /**
  * Single entry point for admin login checks (N-8). Returns who logged in, or null.
@@ -238,46 +322,37 @@ const getDummyHash = () => (dummyHash ??= bcryptHash(randomUUID(), BCRYPT_COST))
  * - Every path does the same DB lookup and exactly one bcrypt compare (a dummy hash when nothing
  *   matches or the env admin uses a plaintext password), so timing reveals neither which
  *   accounts exist (including whether an email is the env admin's) nor which half was wrong.
- * - If ADMIN_EMAIL equals a DB user's email, the env admin wins (that DB user can only sign in
- *   with the env password); this is logged as a configuration error.
+ * - While the built-in login is turned off (B-24) the env admin's email is an ordinary DB lookup.
+ * - While it is on and ADMIN_EMAIL equals a DB user's email, the env admin wins (that DB user
+ *   can only sign in with the env password); this is logged as a configuration error.
  */
-export async function authenticateAdmin(email: unknown, password: unknown): Promise<{ email: string; userId: string } | null> {
+export async function authenticateAdmin(email: unknown, password: unknown): Promise<AuthenticatedAdmin | null> {
   if (getJwtSecret() === null) return null;
   const creds = resolveAdminCredentials();
   const given = typeof email === "string" ? normalizeEmail(email) : "";
   const pw = typeof password === "string" ? password : "";
-  const compare = async (hash: string, what: string) => {
-    try { return await bcryptCompare(pw, hash); } catch (err) {
-      logConfigError(`${what} is not a valid bcrypt hash (${err instanceof Error ? err.message : String(err)}).`);
-      return false;
-    }
-  };
 
   // Always looked up, even for the env admin's email: skipping it would make that email
   // measurably faster to reject and so reveal it (review finding).
   const user = given ? await getAdminUserByEmail(given) : null;
+  // Asked on every attempt, not only for the built-in email, so the extra query reveals nothing.
+  const builtIn = await getBuiltInLoginState();
 
-  if (creds && given && safeEqual(given, normalizeEmail(creds.email))) {
-    if (user) logConfigError("ADMIN_EMAIL is also a DB admin user's email; that user can only sign in with the env password. Remove or rename one of them.");
+  if (creds && builtIn.enabled && given && safeEqual(given, normalizeEmail(creds.email))) {
+    if (user) logConfigError("ADMIN_EMAIL is also a DB admin user's email; that user can only sign in with the env password. Turn the built-in login off in the Users tab, or change ADMIN_EMAIL.");
     let ok: boolean;
-    if ("passwordHash" in creds) ok = await compare(creds.passwordHash, "ADMIN_PASSWORD_HASH");
-    else { await compare(await getDummyHash(), "dummy"); ok = safeEqual(password, creds.password); }
+    if ("passwordHash" in creds) ok = await matchesHash(pw, creds.passwordHash, "ADMIN_PASSWORD_HASH");
+    else { await matchesHash(pw, await getDummyHash(), "dummy"); ok = safeEqual(password, creds.password); }
     return ok ? { email: creds.email, userId: ENV_ADMIN_ID } : null;
   }
 
-  const ok = await compare(user?.passwordHash ?? (await getDummyHash()), "admin_users.password_hash");
-  return ok && user && user.active ? { email: user.email, userId: user.id } : null;
+  const ok = await matchesHash(pw, user?.passwordHash ?? (await getDummyHash()), "admin_users.password_hash");
+  return ok && user && user.active ? { email: user.email, userId: user.id, passwordHash: user.passwordHash } : null;
 }
 
 /** Back-compat wrapper: true when `authenticateAdmin` accepts the credentials. */
 export async function verifyAdminCredentials(email: unknown, password: unknown): Promise<boolean> {
   return (await authenticateAdmin(email, password)) !== null;
-}
-
-/** The env admin's e-mail (lower-case), or null when it is not configured (production without vars). */
-export function envAdminEmail(): string | null {
-  const creds = resolveAdminCredentials();
-  return creds ? normalizeEmail(creds.email) : null;
 }
 
 export { COOKIE_NAME };

@@ -10,9 +10,11 @@ import type { AuditAction } from "./types";
  */
 
 // Runtime copy of AuditAction; `satisfies` keeps it in step with types.ts. The Postgres CHECK
-// (migration v6 in db-schema.ts) lists the same values: a new action needs a migration.
+// (migrations v6, v10 and v11 in db-schema.ts) lists the same values: a new action needs a migration.
 export const AUDIT_ACTIONS = Object.keys({
   create: 1, update: 1, delete: 1, login: 1, logout: 1, login_failed: 1, signout_all: 1, password_change: 1,
+  builtin_login_off: 1, builtin_login_on: 1,
+  invite: 1, invite_accepted: 1, reset_link: 1, password_reset: 1,
 } satisfies Record<AuditAction, 1>) as AuditAction[];
 
 /** Fields that must never appear in `details`, even as a name the caller passed by mistake. */

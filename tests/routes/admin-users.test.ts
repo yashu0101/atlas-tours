@@ -3,7 +3,8 @@ import fs from "node:fs";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest, type NextResponse } from "next/server";
 import { uniqueIp, useTempDb } from "../helpers/temp-db";
-import type { AdminDB, AuditEntry, PublicAdminUser } from "@/lib/types";
+import type { LinkResult } from "@/lib/account-links";
+import type { AdminDB, AdminUser, AuditEntry } from "@/lib/types";
 
 const sessionCookie = (res: Response) => (res as NextResponse).cookies.get("admin_session");
 
@@ -17,11 +18,14 @@ vi.mock("next/headers", () => ({
 }));
 
 let db: ReturnType<typeof useTempDb>;
+let store: typeof import("@/lib/db");
+let passwordHash: string;
 let login: typeof import("@/app/api/auth/login/route");
 let logout: typeof import("@/app/api/auth/logout/route");
 let signoutAll: typeof import("@/app/api/auth/signout-all/route");
 let me: typeof import("@/app/api/auth/me/route");
 let users: typeof import("@/app/api/admin-users/route");
+let linkRoute: typeof import("@/app/api/admin-users/link/route");
 let auditRoute: typeof import("@/app/api/audit/route");
 let packages: typeof import("@/app/api/packages/route");
 let bookings: typeof import("@/app/api/bookings/route");
@@ -37,10 +41,12 @@ beforeAll(async () => {
       travelers: 1, travelDate: "2026-12-01", amount: 1, paymentStatus: "pending", bookingStatus: "pending", createdAt: "2026-01-01T00:00:00.000Z",
     }],
   });
-  [login, logout, signoutAll, me, users, auditRoute, packages, bookings] = await Promise.all([
+  store = await import("@/lib/db");
+  passwordHash = await (await import("@/lib/auth")).hashPassword(PASSWORD);
+  [login, logout, signoutAll, me, users, linkRoute, auditRoute, packages, bookings] = await Promise.all([
     import("@/app/api/auth/login/route"), import("@/app/api/auth/logout/route"), import("@/app/api/auth/signout-all/route"),
-    import("@/app/api/auth/me/route"), import("@/app/api/admin-users/route"), import("@/app/api/audit/route"),
-    import("@/app/api/packages/route"), import("@/app/api/bookings/route"),
+    import("@/app/api/auth/me/route"), import("@/app/api/admin-users/route"), import("@/app/api/admin-users/link/route"),
+    import("@/app/api/audit/route"), import("@/app/api/packages/route"), import("@/app/api/bookings/route"),
   ]);
 });
 afterAll(() => db.cleanup());
@@ -80,18 +86,21 @@ async function as<T>(token: string, fn: () => Promise<T>): Promise<T> {
 }
 
 async function createUser(token: string, body: Record<string, unknown>) {
-  return as(token, () => users.POST(req("/api/admin-users", "POST", body)));
+  return as(token, () => users.POST(req("/api/admin-users", "POST", { currentPassword: ENV_PASSWORD, ...body })));
 }
 
 let n = 0;
 const uniqueEmail = () => `user${++n}.${Date.now()}@example.com`;
 
-async function newUser(envToken: string, over: Record<string, unknown> = {}) {
+/** An admin who has joined, with PASSWORD. (Joining through an invite: password-links.test.ts.) */
+async function newUser(over: Partial<AdminUser> = {}) {
   const email = uniqueEmail();
-  const res = await createUser(envToken, { email, name: "Test User", password: PASSWORD, ...over });
-  expect(res.status).toBe(200);
-  return { email, user: (await res.json()) as PublicAdminUser };
+  return { email, user: await store.addAdminUser({ email, name: "Test User", passwordHash, active: true, ...over }) };
 }
+const sendLink = (token: string, body: Record<string, unknown>) =>
+  as(token, () => linkRoute.POST(req("/api/admin-users/link", "POST", body)));
+const patchUser = (token: string, body: Record<string, unknown>) =>
+  as(token, () => users.PATCH(req("/api/admin-users", "PATCH", body)));
 
 const auditLog = () => readAdmin().auditLog;
 const lastAudit = (): AuditEntry => auditLog().at(-1)!;
@@ -112,8 +121,7 @@ describe("login", () => {
   });
 
   it("accepts an active DB user (case-insensitive e-mail) and records lastLoginAt", async () => {
-    const envToken = await signIn(ENV_EMAIL, ENV_PASSWORD);
-    const { email, user } = await newUser(envToken);
+    const { email, user } = await newUser();
     expect(user.lastLoginAt).toBeUndefined();
 
     const token = await signIn(email.toUpperCase(), PASSWORD);
@@ -124,8 +132,7 @@ describe("login", () => {
   });
 
   it("rejects a wrong password, an unknown e-mail and an inactive user with the same 401", async () => {
-    const envToken = await signIn(ENV_EMAIL, ENV_PASSWORD);
-    const { email } = await newUser(envToken, { active: false });
+    const { email } = await newUser({ active: false });
     for (const [e, p] of [[ENV_EMAIL, "wrong"], [uniqueEmail(), PASSWORD], [email, PASSWORD], [email, "wrong password!!"]]) {
       const res = await login.POST(req("/api/auth/login", "POST", { email: e, password: p }));
       expect(res.status).toBe(401);
@@ -172,7 +179,7 @@ describe("sessions", () => {
 
   it("sign out all devices revokes every session of that user, including the current one, and no one else's", async () => {
     const envToken = await signIn(ENV_EMAIL, ENV_PASSWORD);
-    const { email, user } = await newUser(envToken);
+    const { email, user } = await newUser();
     const a = await signIn(email, PASSWORD);
     const b = await signIn(email, PASSWORD);
 
@@ -241,7 +248,7 @@ describe("sessions", () => {
 describe("/api/admin-users", () => {
   it("is admin-only", async () => {
     expect((await users.GET(req("/api/admin-users"))).status).toBe(401);
-    expect((await users.POST(req("/api/admin-users", "POST", { email: uniqueEmail(), name: "x", password: PASSWORD }))).status).toBe(401);
+    expect((await users.POST(req("/api/admin-users", "POST", { email: uniqueEmail(), name: "x" }))).status).toBe(401);
     expect((await users.PATCH(req("/api/admin-users", "PATCH", { id: "x", name: "y" }))).status).toBe(401);
     expect((await users.DELETE(req("/api/admin-users", "DELETE", { id: "x" }))).status).toBe(401);
   });
@@ -251,47 +258,54 @@ describe("/api/admin-users", () => {
     const email = uniqueEmail();
     const created = await createUser(envToken, { email: email.toUpperCase(), name: "Hash Check", password: PASSWORD });
     const createdText = await created.text();
-    const user = JSON.parse(createdText) as PublicAdminUser;
-    expect(user).toEqual({ id: expect.any(String), email, name: "Hash Check", active: true, createdAt: expect.any(String) });
+    const { user } = JSON.parse(createdText) as LinkResult;
+    expect(user).toEqual({
+      id: expect.any(String), email, name: "Hash Check", active: true, createdAt: expect.any(String), invitedAt: expect.any(String),
+    });
+    const self = await newUser();
+    const selfToken = await signIn(self.email, PASSWORD);
 
     const listText = await (await as(envToken, () => users.GET(req("/api/admin-users")))).text();
-    const patchText = await (await as(envToken, () => users.PATCH(req("/api/admin-users", "PATCH", { id: user.id, password: "another long password" })))).text();
+    const changed = await patchUser(selfToken, { id: self.user.id, password: "another long password", currentPassword: PASSWORD });
+    expect(changed.status).toBe(200);
+    const patchText = await changed.text();
     const auditText = await (await as(envToken, () => auditRoute.GET(req("/api/audit?limit=500")))).text();
     for (const text of [createdText, listText, patchText, auditText]) {
       expect(text).not.toMatch(/passwordHash|password_hash|\$2[aby]\$/);
       expect(text).not.toContain(PASSWORD);
       expect(text).not.toContain("another long password");
     }
-    // The stored hash is bcrypt with cost >= 10.
-    const stored = readAdmin().adminUsers.find(u => u.id === user.id)!;
-    expect(stored.passwordHash).toMatch(/^\$2[aby]\$(1[0-9]|[2-3][0-9])\$/);
+    // The stored hashes are bcrypt with cost >= 10.
+    for (const id of [user.id, self.user.id]) {
+      expect(readAdmin().adminUsers.find(u => u.id === id)!.passwordHash).toMatch(/^\$2[aby]\$(1[0-9]|[2-3][0-9])\$/);
+    }
   });
 
   it("validates input", async () => {
     const envToken = await signIn(ENV_EMAIL, ENV_PASSWORD);
     const bad = async (body: Record<string, unknown>) => (await createUser(envToken, body)).status;
-    expect(await bad({ email: "not-an-email", name: "x", password: PASSWORD })).toBe(400);
-    expect(await bad({ email: uniqueEmail(), name: "", password: PASSWORD })).toBe(400);
-    expect(await bad({ email: uniqueEmail(), name: "x", password: "short" })).toBe(400);
-    expect(await bad({ email: uniqueEmail(), name: "x", password: "😀".repeat(19) })).toBe(400); // 76 bytes > 72
-    expect(await bad({ email: uniqueEmail(), name: "x", password: 123456789012 })).toBe(400);
-    expect(await bad({ email: uniqueEmail(), name: "x", password: PASSWORD, active: "yes" })).toBe(400);
-    expect(await bad({ email: ENV_EMAIL.toUpperCase(), name: "x", password: PASSWORD })).toBe(409);
-    const { email } = await newUser(envToken);
-    expect(await bad({ email: email.toUpperCase(), name: "Dup", password: PASSWORD })).toBe(409);
+    expect(await bad({ email: "not-an-email", name: "x" })).toBe(400);
+    expect(await bad({ name: "x" })).toBe(400);
+    expect(await bad({ email: uniqueEmail(), name: "" })).toBe(400);
+    expect(await bad({ email: ENV_EMAIL.toUpperCase(), name: "x" })).toBe(409);
+    const { email, user } = await newUser();
+    expect(await bad({ email: email.toUpperCase(), name: "Dup" })).toBe(409);
 
-    const patch = async (body: Record<string, unknown>) => (await as(envToken, () => users.PATCH(req("/api/admin-users", "PATCH", body)))).status;
+    const patch = async (body: Record<string, unknown>) => (await patchUser(envToken, body)).status;
     expect(await patch({ id: "no-such-user", name: "x" })).toBe(404);
-    const { user } = await newUser(envToken);
     expect(await patch({ id: user.id })).toBe(400);
-    expect(await patch({ id: user.id, password: "short" })).toBe(400);
     expect(await patch({ id: user.id, active: "no" })).toBe(400);
+    const ownToken = await signIn(email, PASSWORD);
+    for (const password of ["short", " ".repeat(12), "😀".repeat(19), 123456789012]) { // 19 emoji: 76 bytes > 72
+      expect((await patchUser(ownToken, { id: user.id, password, currentPassword: PASSWORD })).status).toBe(400);
+    }
+    expect(await loginStatus(email, PASSWORD)).toBe(200);
     expect((await as(envToken, () => users.DELETE(req("/api/admin-users", "DELETE", { id: "no-such-user" })))).status).toBe(404);
   });
 
   it("deactivating a user revokes their sessions and blocks login; reactivating allows it again", async () => {
     const envToken = await signIn(ENV_EMAIL, ENV_PASSWORD);
-    const { email, user } = await newUser(envToken);
+    const { email, user } = await newUser();
     const token = await signIn(email, PASSWORD);
 
     const res = await as(envToken, () => users.PATCH(req("/api/admin-users", "PATCH", { id: user.id, active: false })));
@@ -302,13 +316,12 @@ describe("/api/admin-users", () => {
     expect(lastAudit()).toMatchObject({ action: "update", actorEmail: ENV_EMAIL, entity: "admin_users", entityId: user.id, details: ["active"] });
     expect(await loginStatus(email, PASSWORD)).toBe(401);
 
-    await as(envToken, () => users.PATCH(req("/api/admin-users", "PATCH", { id: user.id, active: true })));
+    await as(envToken, () => users.PATCH(req("/api/admin-users", "PATCH", { id: user.id, active: true, currentPassword: ENV_PASSWORD })));
     expect(await loginStatus(email, PASSWORD)).toBe(200);
   });
 
   it("a session dies as soon as its user is inactive, even before revocation", async () => {
-    const envToken = await signIn(ENV_EMAIL, ENV_PASSWORD);
-    const { email, user } = await newUser(envToken);
+    const { email, user } = await newUser();
     const token = await signIn(email, PASSWORD);
     const data = readAdmin();
     data.adminUsers.find(u => u.id === user.id)!.active = false;
@@ -318,7 +331,7 @@ describe("/api/admin-users", () => {
 
   it("deleting a user revokes their sessions", async () => {
     const envToken = await signIn(ENV_EMAIL, ENV_PASSWORD);
-    const { email, user } = await newUser(envToken);
+    const { email, user } = await newUser();
     const token = await signIn(email, PASSWORD);
     const res = await as(envToken, () => users.DELETE(req("/api/admin-users", "DELETE", { id: user.id })));
     expect(await res.json()).toEqual({ success: true });
@@ -329,8 +342,7 @@ describe("/api/admin-users", () => {
   });
 
   it("an admin cannot deactivate or delete themselves", async () => {
-    const envToken = await signIn(ENV_EMAIL, ENV_PASSWORD);
-    const { email, user } = await newUser(envToken);
+    const { email, user } = await newUser();
     const token = await signIn(email, PASSWORD);
     const deactivate = await as(token, () => users.PATCH(req("/api/admin-users", "PATCH", { id: user.id, active: false })));
     expect(deactivate.status).toBe(400);
@@ -342,14 +354,14 @@ describe("/api/admin-users", () => {
     expect((await as(token, () => users.PATCH(req("/api/admin-users", "PATCH", { id: user.id, name: "Renamed" })))).status).toBe(200);
   });
 
-  it("changing a user's password revokes their sessions; changing your own keeps the current one", async () => {
+  it("changing your own password keeps the current session and ends the others; nobody can set someone else's", async () => {
     const envToken = await signIn(ENV_EMAIL, ENV_PASSWORD);
-    const { email, user } = await newUser(envToken);
+    const { email, user } = await newUser();
     const current = await signIn(email, PASSWORD);
     const other = await signIn(email, PASSWORD);
 
     // Own password: current session survives, the other device is signed out.
-    const res = await as(current, () => users.PATCH(req("/api/admin-users", "PATCH", { id: user.id, password: "my new password 1" })));
+    const res = await as(current, () => users.PATCH(req("/api/admin-users", "PATCH", { id: user.id, password: "my new password 1", currentPassword: PASSWORD })));
     expect(res.status).toBe(200);
     expect((await meWith(current)).status).toBe(200);
     expect((await meWith(other)).status).toBe(401);
@@ -357,18 +369,105 @@ describe("/api/admin-users", () => {
     expect(await loginStatus(email, PASSWORD)).toBe(401);
     expect(await loginStatus(email, "my new password 1")).toBe(200);
 
-    // Another admin resets it: every session of that user goes.
-    await as(envToken, () => users.PATCH(req("/api/admin-users", "PATCH", { id: user.id, password: "reset by admin 22" })));
-    expect((await meWith(current)).status).toBe(401);
-    expect(await loginStatus(email, "reset by admin 22")).toBe(200);
+    // Another admin can only send a reset link (password-links.test.ts), even with their own password.
+    const refused = await patchUser(envToken, { id: user.id, name: "Changed too", password: "reset by admin 22", currentPassword: ENV_PASSWORD });
+    expect(refused.status).toBe(400);
+    expect((await refused.json()).error).toBe("You can only change your own password. Send them a reset link instead.");
+    expect((await meWith(current)).status).toBe(200);
+    expect(await loginStatus(email, "reset by admin 22")).toBe(401);
+    expect(readAdmin().adminUsers.find(u => u.id === user.id)!.name).toBe("Test User");
+  });
+
+  it("changing your own password needs your current password", async () => {
+    const { email, user } = await newUser();
+    const current = await signIn(email, PASSWORD);
+    const other = await signIn(email, PASSWORD);
+    const change = (extra: Record<string, unknown>) =>
+      as(current, () => users.PATCH(req("/api/admin-users", "PATCH", { id: user.id, password: "my new password 1", ...extra })));
+
+    for (const extra of [{}, { currentPassword: "" }, { currentPassword: 12345 }, { currentPassword: "not my password" }]) {
+      const res = await change(extra);
+      expect(res.status).toBe(400);
+      expect((await res.json()).error).toMatch(/current password/i);
+    }
+    // Nothing changed: the other device stays signed in, the old password still works, nothing is audited.
+    expect((await meWith(other)).status).toBe(200);
+    expect(await loginStatus(email, "my new password 1")).toBe(401);
+    expect(await loginStatus(email, PASSWORD)).toBe(200);
+    expect(auditLog().filter(e => e.action === "password_change" && e.entityId === user.id)).toEqual([]);
+  });
+
+  it("locks out current-password guessing after 5 wrong tries, without blocking another admin", async () => {
+    const { email, user } = await newUser();
+    const colleague = await newUser();
+    const token = await signIn(email, PASSWORD);
+    const change = (currentPassword: string, password: string) =>
+      as(token, () => users.PATCH(req("/api/admin-users", "PATCH", { id: user.id, password, currentPassword })));
+
+    // A right answer clears the count.
+    for (let i = 0; i < 4; i++) expect((await change("wrong guess", "my new password 1")).status).toBe(400);
+    expect((await change(PASSWORD, "my new password 1")).status).toBe(200);
+    for (let i = 0; i < 5; i++) expect((await change("wrong guess", "my new password 2")).status).toBe(400);
+    expect((await change("my new password 1", "my new password 2")).status).toBe(429);
+
+    // The lockout is per account: a colleague confirms with their own password.
+    const colleagueToken = await signIn(colleague.email, PASSWORD);
+    expect((await sendLink(colleagueToken, { id: user.id, currentPassword: PASSWORD })).status).toBe(200);
+  });
+
+  it("adding an admin, sending a link and reactivating need your own password (B-23)", async () => {
+    const envToken = await signIn(ENV_EMAIL, ENV_PASSWORD);
+    const actor = await newUser();
+    const sleeper = await newUser({ active: false });
+    const actorToken = await signIn(actor.email, PASSWORD);
+
+    for (const [token, mine] of [[envToken, ENV_PASSWORD], [actorToken, PASSWORD]]) {
+      const email = uniqueEmail();
+      const tries: [string, (extra: Record<string, unknown>) => Promise<Response>][] = [
+        ["add", extra => as(token, () => users.POST(req("/api/admin-users", "POST", { email, name: "Intruder", ...extra })))],
+        ["link", extra => sendLink(token, { id: actor.user.id, ...extra })],
+        ["activate", extra => patchUser(token, { id: sleeper.user.id, active: true, ...extra })],
+      ];
+      for (const [what, attempt] of tries) {
+        for (const extra of [{}, { currentPassword: "not my password" }]) {
+          const res = await attempt(extra);
+          expect(res.status, what).toBe(400);
+          expect((await res.json()).error).toMatch(/current password/i);
+        }
+      }
+      expect(readAdmin().adminUsers.some(u => u.email === email)).toBe(false);
+      expect(readAdmin().adminUsers.find(u => u.id === sleeper.user.id)!.active).toBe(false);
+      expect(readAdmin().passwordLinks.some(l => l.userId === actor.user.id)).toBe(false);
+      // A right answer clears the count for the next actor's tries.
+      expect((await createUser(token, { email, name: "Wanted", currentPassword: mine })).status).toBe(200);
+    }
+
+    // Renaming, deactivating and deleting do not ask: they give nobody a way in.
+    const patch = (body: Record<string, unknown>) => patchUser(actorToken, body);
+    const other = await newUser();
+    expect((await patch({ id: other.user.id, name: "Renamed" })).status).toBe(200);
+    expect((await patch({ id: other.user.id, active: false })).status).toBe(200);
+    expect((await as(actorToken, () => users.DELETE(req("/api/admin-users", "DELETE", { id: other.user.id })))).status).toBe(200);
+  });
+
+  it("wrong passwords count together across those actions", async () => {
+    const actor = await newUser();
+    const target = await newUser();
+    const token = await signIn(actor.email, PASSWORD);
+    const add = (currentPassword: string) => createUser(token, { email: uniqueEmail(), name: "x", currentPassword });
+    const reset = (currentPassword: string) => sendLink(token, { id: target.user.id, currentPassword });
+
+    for (let i = 0; i < 3; i++) expect((await add("wrong guess")).status).toBe(400);
+    for (let i = 0; i < 2; i++) expect((await reset("wrong guess")).status).toBe(400);
+    expect((await add(PASSWORD)).status).toBe(429);
+    expect((await reset(PASSWORD)).status).toBe(429);
   });
 
   it("DB users have the same permissions as the env admin (can manage users and content)", async () => {
-    const envToken = await signIn(ENV_EMAIL, ENV_PASSWORD);
-    const { email } = await newUser(envToken);
+    const { email } = await newUser();
     const token = await signIn(email, PASSWORD);
     expect((await as(token, () => users.GET(req("/api/admin-users")))).status).toBe(200);
-    const created = await createUser(token, { email: uniqueEmail(), name: "Made by DB user", password: PASSWORD });
+    const created = await createUser(token, { email: uniqueEmail(), name: "Made by DB user", currentPassword: PASSWORD });
     expect(created.status).toBe(200);
     expect((await as(token, () => packages.GET(req("/api/packages?all=1")))).status).toBe(200);
   });
