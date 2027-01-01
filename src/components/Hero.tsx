@@ -1,9 +1,10 @@
 "use client";
 
 import React, { useState, useEffect, useRef } from "react";
-import { SITE_CONFIG, SITE_STATS } from "@/lib/config";
+import { INSTAGRAM_URL, SITE_CONFIG, SITE_STATS } from "@/lib/config";
 import { useT } from "@/lib/i18n/use-t";
 import PartnerNote from "@/components/PartnerNote";
+import { SOCIAL_ICONS } from "@/components/social-icons";
 import { shouldAutoplayVideo } from "@/lib/images";
 
 const HERO_VIDEO_SRC = "https://assets.mixkit.co/videos/4064/4064-720.mp4";
@@ -413,6 +414,17 @@ const Hero: React.FC<HeroProps> = ({ packageCount }) => {
             style={styles.btnSecondary}
           >
             {t("hero.bookWhatsApp")}
+          </a>
+          <a
+            href={INSTAGRAM_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="hero-btn-secondary"
+            style={{ ...styles.btnSecondary, display: "inline-flex", alignItems: "center", gap: 10 }}
+            aria-label={t("hero.instagramAria")}
+          >
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">{SOCIAL_ICONS.Instagram}</svg>
+            {t("hero.instagram")}
           </a>
         </div>
         <div className="hero-stagger-4" style={{ marginBottom: 36 }}>

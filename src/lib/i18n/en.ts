@@ -63,6 +63,9 @@ export const en = {
     bookWhatsApp: "Book on WhatsApp",
     /** Prefilled WhatsApp message of the "Book on WhatsApp" button. */
     whatsappMessage: "Hello! I am interested in booking a tour.",
+    /** N-25: button to the Instagram page (client's wording). The aria text starts with the visible text. */
+    instagram: "More videos & photos",
+    instagramAria: "More videos & photos on Instagram (opens in a new tab)",
     statHappyTravellers: "Happy travellers",
     statTourPackages: "Tour packages",
     statDestinations: "Destinations",

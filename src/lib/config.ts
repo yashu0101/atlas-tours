@@ -574,14 +574,17 @@ export const SITE_STATS = {
   tripsCompleted: 1000,
 } as const;
 
+/** The client's Instagram page (confirmed 2027-01-01): hero button and social icons. Change only here. */
+export const INSTAGRAM_URL = "https://www.instagram.com/atlastoursvns/";
+
 /**
- * Footer social links. (provisional) These handles were guessed when the site was built and
- * have not been confirmed by the client (see CLIENT_QUESTIONS.md). Remove an entry to hide
- * its icon; change only here.
+ * Social icons in the footer and the mobile menu. (provisional) Facebook, YouTube and X were
+ * guessed when the site was built and have not been confirmed by the client (Q-9, see
+ * CLIENT_QUESTIONS.md). Remove an entry to hide its icon; change only here.
  */
 export const SOCIAL_LINKS: readonly { name: "Facebook" | "Instagram" | "YouTube" | "X"; href: string }[] = [
   { name: "Facebook", href: "https://facebook.com/atlastours" },
-  { name: "Instagram", href: "https://instagram.com/atlastours" },
+  { name: "Instagram", href: INSTAGRAM_URL },
   { name: "YouTube", href: "https://youtube.com/atlastours" },
   { name: "X", href: "https://x.com/atlastours" },
 ];
